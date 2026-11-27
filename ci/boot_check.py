@@ -19,6 +19,9 @@ for the kernel to print `42`, then collects into the output directory:
     panic.png       screenshot after the panic demos (F5, F6, then F7)
     panic.txt       text of that screen
     registers-panic.txt   monitor `info registers` after the fatal panic
+    write-after-free.png  screenshot after F9, on a second boot
+    write-after-free.txt  text of that screen
+    debugcon-2.log  what the kernel wrote to port 0xE9 on the second boot
     debugcon.log    everything the kernel wrote to port 0xE9
 
 Each check prints PASS or FAIL. The exit status is 1 if any check failed.
@@ -323,7 +326,24 @@ class Checks:
             self.failed += 1
 
 
-def run_qemu(iso, out_dir):
+def check_write_after_free(checks, log, screen):
+    """F9: a write to freed memory is harmless after kfree, fatal after vfree."""
+    k = re.search(r"^kmalloc\(64\) = 0x([0-9a-f]{8}), filled with 'A', ksize=64$", log, re.M)
+    survived = log.find("no fault: this RAM is free but still mapped 1:1")
+    v = re.search(r"^vmalloc\(64\) = 0x(3[0-9a-f]{7}), filled with 'A', vsize=64$", log, re.M)
+    checks.check("F9: kmalloc, fill, kfree, write: the kernel goes on",
+                 k is not None and survived > k.start())
+    checks.check("F9: vmalloc, fill, vfree, write: page fault on the freed block",
+                 v is not None and v.start() > survived >= 0
+                 and ("KERNEL PANIC: page fault writing 0x%s: page not mapped (kernel mode)"
+                      % v.group(1)) in log
+                 and "no fault: the page was still mapped" not in log
+                 and log.rstrip().endswith("System halted."))
+    checks.check("F9: the panic is on screen",
+                 any(line.startswith("KERNEL PANIC: page fault writing") for line in screen))
+
+
+def run_qemu(iso, out_dir, log_name="debugcon.log"):
     sock_path = os.path.join(out_dir, "monitor.sock")
     if os.path.exists(sock_path):
         os.remove(sock_path)
@@ -333,7 +353,7 @@ def run_qemu(iso, out_dir):
             "-cdrom", iso,
             "-display", "none",
             "-qmp", "unix:%s,server,nowait" % sock_path,
-            "-debugcon", "file:%s" % os.path.join(out_dir, "debugcon.log"),
+            "-debugcon", "file:%s" % os.path.join(out_dir, log_name),
             "-no-reboot",
         ]
     )
@@ -386,11 +406,34 @@ def main():
         except subprocess.TimeoutExpired:
             qemu.kill()
 
+    # Second boot: the first one ended in a fatal panic.
+    qemu, sock_path = run_qemu(iso, out_dir, "debugcon-2.log")
+    monitor = None
+    try:
+        monitor = Monitor(sock_path)
+        booted_again = wait_for_boot(monitor, out_dir)
+        wait_for_quiet(os.path.join(out_dir, "debugcon-2.log"))
+        for key in ("f4", "f9"):
+            monitor.human("sendkey " + key)
+            time.sleep(1)
+        wait_for_quiet(os.path.join(out_dir, "debugcon-2.log"))
+        free_screen = save_screen(monitor, out_dir, "write-after-free")
+    finally:
+        if monitor:
+            monitor.quit()
+        try:
+            qemu.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            qemu.kill()
+    with open(os.path.join(out_dir, "debugcon-2.log"), encoding="latin-1") as f:
+        log2 = f.read()
+
     print("---- registers ----\n" + registers)
     print("---- screen F1 ----\n" + "\n".join(screen1))
     print("---- screen F2 ----\n" + "\n".join(screen2))
     print("---- screen F3 ----\n" + "\n".join(screen3))
     print("---- screen after the panic demos ----\n" + "\n".join(panic_screen))
+    print("---- screen after F9, second boot ----\n" + "\n".join(free_screen))
 
     with open(os.path.join(out_dir, "debugcon.log"), encoding="latin-1") as f:
         log = f.read()
@@ -410,6 +453,8 @@ def main():
                  and any(line.startswith("vmalloc(") for line in screen3))
     check_memory(checks, log, registers)
     check_panics(checks, log, panic_registers, panic_screen)
+    checks.check("kernel booted a second time", booted_again)
+    check_write_after_free(checks, log2, free_screen)
 
     sys.exit(1 if checks.failed else 0)
 

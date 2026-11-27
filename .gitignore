@@ -2,6 +2,7 @@ build/
 *.o
 *.bin
 *.iso
+!/kfs.iso
 en.subject.pdf
 .DS_Store
 .vagrant/

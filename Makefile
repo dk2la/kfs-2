@@ -5,6 +5,8 @@ BUILD		= build
 KERNEL		= $(BUILD)/$(NAME)
 ISO		= $(BUILD)/$(ISO_NAME)
 ISO_ROOT	= $(BUILD)/iso
+# The image turned in with the sources. Refresh it with `make image`.
+IMAGE		= $(ISO_NAME)
 
 # Toolchain. Override on the command line to use a cross-compiler, e.g.
 #   make CC=i686-elf-gcc LD=i686-elf-ld
@@ -62,6 +64,10 @@ $(ISO): $(KERNEL) grub.cfg
 	cp grub.cfg $(ISO_ROOT)/boot/grub/grub.cfg
 	$(GRUB_MKRESCUE) $(GRUB_FLAGS) -o $@ $(ISO_ROOT)
 
+# Copy the freshly built ISO over the one kept in the repository.
+image: $(ISO)
+	cp $(ISO) $(IMAGE)
+
 # The emulated screen is drawn as text in the terminal. Quit with Esc, 2,
 # then type "quit" in the QEMU monitor.
 run: $(ISO)
@@ -75,4 +81,4 @@ fclean:
 
 re: fclean all
 
-.PHONY: all iso run clean fclean re
+.PHONY: all iso image run clean fclean re

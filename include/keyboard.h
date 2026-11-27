@@ -18,6 +18,7 @@
 #define KEY_F6		0x105
 #define KEY_F7		0x106
 #define KEY_F8		0x107
+#define KEY_F9		0x108
 
 /* Return the next key press, or KEY_NONE if nothing is waiting. */
 int	keyboard_poll(void);

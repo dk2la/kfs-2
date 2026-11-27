@@ -6,6 +6,7 @@
 #include "panic.h"
 #include "printk.h"
 #include "stack.h"
+#include "string.h"
 #include "types.h"
 #include "vga.h"
 
@@ -63,9 +64,49 @@ static void echo_key(size_t screen, char c)
 	vga_putchar(c);
 }
 
+/* What the write-after-free demo allocates and writes. */
+#define DEMO_SIZE	64
+
+/*
+ * Allocate, fill, free, then write to the freed block, once with each
+ * allocator.
+ *
+ * kmalloc memory is in the direct map, where all RAM stays mapped: the
+ * write lands in memory that is free again and the CPU has no objection.
+ * vmalloc memory was mapped for the block alone: vfree unmaps the page, so
+ * the write is a page fault, which is a fatal panic.
+ */
+static void write_after_free_demo(void)
+{
+	char *block;
+
+	block = kmalloc(DEMO_SIZE);
+	if (!block)
+		return;
+	memset(block, 'A', DEMO_SIZE);
+	printk("kmalloc(%u) = %p, filled with 'A', ksize=%u\n",
+	       DEMO_SIZE, block, ksize(block));
+	kfree(block);
+	printk("kfree done, writing to %p...\n", block);
+	*(volatile char *)block = 'B';
+	printk("no fault: this RAM is free but still mapped 1:1\n");
+
+	block = vmalloc(DEMO_SIZE);
+	if (!block)
+		return;
+	memset(block, 'A', DEMO_SIZE);
+	printk("vmalloc(%u) = %p, filled with 'A', vsize=%u\n",
+	       DEMO_SIZE, block, vsize(block));
+	vfree(block);
+	printk("vfree done, its page is unmapped, writing to %p...\n", block);
+	*(volatile char *)block = 'B';
+	printk("no fault: the page was still mapped\n");
+}
+
 /*
  * Panic demos, on the active screen. F5 and F6 are not fatal: the kernel
  * reports and goes on. F7 and F8 are page faults in kernel code: fatal.
+ * F9 writes to freed memory: harmless after kfree, fatal after vfree.
  */
 static void panic_demo(int key)
 {
@@ -94,6 +135,9 @@ static void panic_demo(int key)
 		       (void *)kernel_start);
 		*(volatile uint8_t *)kernel_start = 0;
 		break;
+	case KEY_F9:
+		write_after_free_demo();
+		break;
 	}
 }
 
@@ -112,8 +156,9 @@ void kmain(uint32_t magic, const struct multiboot_info *info)
 	printk("42\n");
 	gdt_print();
 	printk("F1 GDT, F2 kernel stack, F3 memory, F4 free typing\n");
-	printk("F5 oops, F6 breakpoint (both go on), "
-	       "F7 page fault, F8 write to read-only (both halt)\n");
+	printk("F5 oops, F6 breakpoint (go on), "
+	       "F7 page fault, F8 write to read-only (halt)\n");
+	printk("F9 write after free: goes on after kfree, halts after vfree\n");
 	prepare_screens();
 
 	/* Called from here, so that kmain is one of the frames shown. */
@@ -128,7 +173,7 @@ void kmain(uint32_t magic, const struct multiboot_info *info)
 		if (key >= KEY_F1 && key < KEY_F1 + VGA_SCREENS) {
 			screen = (size_t)(key - KEY_F1);
 			vga_switch_screen(screen);
-		} else if (key >= KEY_F5 && key <= KEY_F8) {
+		} else if (key >= KEY_F5 && key <= KEY_F9) {
 			panic_demo(key);
 		} else {
 			echo_key(screen, (char)key);

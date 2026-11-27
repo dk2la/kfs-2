@@ -43,6 +43,7 @@ The project directory is shared with the VM as `/vagrant`, where the shell start
 |---|---|
 | `make` | Compile and link `build/kernel.bin` |
 | `make iso` | Build the bootable image `build/kfs.iso` (BIOS only) |
+| `make image` | Build the ISO and copy it to `kfs.iso`, the image kept in the repository |
 | `make run` | Boot the ISO in QEMU, with the emulated screen drawn as text in the terminal |
 | `make clean` | Remove object files |
 | `make fclean` | Remove all build output |
@@ -51,6 +52,8 @@ The project directory is shared with the VM as `/vagrant`, where the shell start
 To leave `make run`, press `Esc` then `2` to reach the QEMU monitor, type `quit` and press Enter.
 
 To open a graphical window instead: `qemu-system-i386 -cdrom build/kfs.iso`.
+
+`kfs.iso` at the root of the repository is a ready-built image, so the kernel can be booted without GRUB's tools: `qemu-system-i386 -cdrom kfs.iso`. Run `make image` after changing the code to refresh it.
 
 `CC`, `LD` and `AS` can be overridden, for example `make CC=i686-elf-gcc LD=i686-elf-ld`.
 
@@ -76,8 +79,11 @@ To open a graphical window instead: `qemu-system-i386 -cdrom build/kfs.iso`.
 | `F6` | panic demo, not fatal: a breakpoint exception |
 | `F7` | panic demo, fatal: reads an address that is not mapped |
 | `F8` | panic demo, fatal: writes to the kernel's read-only code |
+| `F9` | write after free: allocate, fill, free, write, with `kmalloc` then `vmalloc` |
 
-The panic demos print on whichever screen is shown. After `F7` or `F8` the kernel is stopped: restart QEMU.
+The demos print on whichever screen is shown. After `F7`, `F8` or `F9` the kernel is stopped: restart QEMU.
+
+`F9` shows the difference between the two allocators. After `kfree` the write goes through: the memory is free again but, like all RAM, still mapped 1:1. After `vfree` the block's page is unmapped, so the write is a page fault and a fatal panic.
 
 Typing works on every screen, as in KFS_1.
 
@@ -247,7 +253,7 @@ The kernel is linked with `ld -m elf_i386 -T linker.ld -nostdlib`, so no host li
 
 Every push and pull request runs `.github/workflows/ci.yml`: it installs the packages above, runs `make` and `make iso`, fails if the ISO is 10 MB or larger, then runs `ci/boot_check.py`.
 
-`ci/boot_check.py` boots the ISO in `qemu-system-i386` without a display and drives it through QMP, QEMU's monitor protocol, on a Unix socket. It waits for `42` on screen, saves `info registers`, a screenshot and the text of screen F1, presses F2 and F3 and does the same for those screens, then presses F4, F5, F6 and F7 for the panic demos. Everything the kernel prints is captured from port `0xE9`. It then checks:
+`ci/boot_check.py` boots the ISO in `qemu-system-i386` without a display and drives it through QMP, QEMU's monitor protocol, on a Unix socket. It waits for `42` on screen, saves `info registers`, a screenshot and the text of screen F1, presses F2 and F3 and does the same for those screens, then presses F4, F5, F6 and F7 for the panic demos. It boots a second time to press F9. Everything the kernel prints is captured from port `0xE9`. It then checks:
 
 | Check | What it proves |
 |---|---|
@@ -260,5 +266,6 @@ Every push and pull request runs `.github/workflows/ci.yml`: it installs the pac
 | The memory report has the RAM size, both spaces, a `kmalloc` whose address equals its physical address, a `vmalloc` whose three pages map to other frames, a user page, the expected rights, `ok` for the write and read back, and `all given back` | Every allocator works and nothing leaks |
 | After `F5` and `F6` the kernel prints two `oops` and still answers | Panics that are not fatal are survived |
 | After `F7` the kernel prints `KERNEL PANIC: page fault reading 0x50000000`, the registers and `System halted.`, and the CPU is halted with interrupts off | A fatal panic prints and stops the kernel |
+| On the second boot, after `F9`: the write after `kfree` is survived, the write after `vfree` is a page fault on the freed block | Freed `vmalloc` memory is unmapped; freed `kmalloc` memory stays in the direct map |
 
 The ISO, the kernel, the screenshots, the screen text and the logs are uploaded as the `kfs-ci` artifact of the run.
